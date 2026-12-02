@@ -32,12 +32,20 @@ _EMPTY_LM_HASH = "aad3b435b51404eeaad3b435b51404ee"
 
 
 def _entry_to_dict(entry) -> dict[str, list[bytes]]:
-    """Convert an ldap3 Entry to the legacy dict[str, list[bytes]] format.
+    """Convert an ldap3 result to the legacy dict[str, list[bytes]] format.
 
-    Uses raw_values so binary attributes (objectSid, msKds-RootKeyData, ...)
-    come through as bytes, matching what gmsa_account / root_key /
+    Accepts either an ldap3 Entry object (from conn.entries) or a raw
+    response dict (from conn.response / paged_search), using raw byte
+    values so binary attributes (objectSid, msKds-RootKeyData, ...) come
+    through as bytes, matching what gmsa_account / root_key /
     msds_managed_password_id expect.
     """
+    # Raw response dict from paged_search / conn.response
+    if isinstance(entry, dict):
+        raw = entry.get("raw_attributes") or {}
+        return {k: list(v) for k, v in raw.items()}
+
+    # ldap3 Entry object from conn.entries
     result: dict[str, list[bytes]] = {}
     for attr_name in entry.entry_attributes:
         attr = entry[attr_name]
@@ -341,8 +349,8 @@ class LdapUtils:
                     search_scope=BASE,
                     attributes=["*"],
                 )
-                if conn.entries:
-                    conn_obj._root_dse_cache = _entry_to_dict(conn.entries[0])
+                if conn.response:
+                    conn_obj._root_dse_cache = _entry_to_dict(conn.response[0])
                     return conn_obj._root_dse_cache
                 raise Exception("Unable to retrieve RootDSE information")
             else:
@@ -358,7 +366,7 @@ class LdapUtils:
                     search_scope=BASE,
                     attributes=["*"],
                 )
-                result = _entry_to_dict(conn.entries[0]) if conn.entries else {}
+                result = _entry_to_dict(conn.response[0]) if conn.response else {}
                 conn.unbind()
 
                 if result:
@@ -496,7 +504,7 @@ class LdapUtils:
                 should_close = True
 
             page_size = 100
-            entries = conn.extend.standard.paged_search(
+            conn.extend.standard.paged_search(
                 search_base,
                 ldap_filter,
                 search_scope=SUBTREE,
@@ -505,7 +513,13 @@ class LdapUtils:
                 generator=False,
             )
 
-            results = [_entry_to_dict(e) for e in entries if e.entry_attributes]
+            # paged_search(generator=False) populates conn.response with raw
+            # dicts ({'dn': ..., 'raw_attributes': {attr: [bytes, ...]}})
+            results = [
+                _entry_to_dict(item)
+                for item in conn.response
+                if item.get("dn") and item.get("raw_attributes")
+            ]
 
             if should_close:
                 conn.unbind()
