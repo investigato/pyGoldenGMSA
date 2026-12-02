@@ -625,7 +625,7 @@ def add_common_args(subparser):
     auth_group = subparser.add_argument_group("Authentication")
     auth_group.add_argument(
         "-u",
-        "--user",
+        "--username",
         type=str,
         help="Username (format: user@domain.com or DOMAIN\\user)",
     )

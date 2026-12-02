@@ -96,6 +96,23 @@ class LdapConnection:
     def connect(self):
         """Establish LDAP connection via ldap3."""
         target = self.dc_ip if self.dc_ip else self.domain
+
+        # When using Kerberos, GSSAPI derives the service SPN from the
+        # target host (ldap/<host>@REALM). An IP address produces an SPN
+        # the KDC does not know ("Server not found in Kerberos database").
+        # Resolve the IP to its FQDN via reverse DNS so the SPN matches.
+        if (self.use_kerberos or self.aes_key or self.ccache) and self.dc_ip:
+            resolved = self._reverse_dns(self.dc_ip)
+            if resolved:
+                logger.info(f"Kerberos: using DC hostname {resolved} (from {self.dc_ip}) for SPN")
+                target = resolved
+            else:
+                logger.warning(
+                    f"Kerberos: could not reverse-resolve {self.dc_ip}; "
+                    "falling back to domain name for SPN"
+                )
+                target = self.domain
+
         port = 636 if self.use_ssl else 389
 
         tls = None
@@ -111,7 +128,9 @@ class LdapConnection:
             connect_timeout=10,
         )
 
-        logger.info(f"Connecting to {'ldaps' if self.use_ssl else 'ldap'}://{target}:{port}...")
+        logger.info(
+            f"Connecting to {'ldaps' if self.use_ssl else 'ldap'}://{target}:{port}..."
+        )
 
         try:
             self.conn = self._build_connection(server)
@@ -194,6 +213,15 @@ class LdapConnection:
         if "\\" in self.username:
             return self.username
         return f"{self.domain}\\{self.username}"
+
+    @staticmethod
+    def _reverse_dns(ip: str) -> str | None:
+        """Resolve an IP to its FQDN via reverse DNS. Returns None on failure."""
+        try:
+            hostname, _, _ = socket.gethostbyaddr(ip)
+            return hostname.lower()
+        except (socket.herror, socket.gaierror, OSError):
+            return None
 
     def disconnect(self):
         """Close LDAP connection."""

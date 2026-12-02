@@ -54,9 +54,7 @@ class RootKey:
             self._init_from_bytes(root_key_bytes)
         elif raw_key_data is not None:
             if not cn:
-                raise ValueError(
-                    "cn (KDS root key GUID) is required with raw_key_data"
-                )
+                raise ValueError("cn (KDS root key GUID) is required with raw_key_data")
             if not raw_key_data:
                 raise ValueError("raw_key_data cannot be an empty byte string")
             self._init_from_raw_key_data(raw_key_data, cn)

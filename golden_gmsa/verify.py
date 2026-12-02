@@ -11,10 +11,10 @@ from impacket.krb5 import constants
 from impacket.krb5.types import Principal
 
 try:
-    from impacket.krb5.kerberosv5 import getKerberosTGT, KerberosError
+    from impacket.krb5.kerberosv5 import KerberosError, getKerberosTGT
 except ImportError:
     # impacket <= 0.12
-    from impacket.krb5.kerberos import getKerberosTGT, KerberosError
+    from impacket.krb5.kerberos import KerberosError, getKerberosTGT
 
 KDC_ERR_PREAUTH_FAILED = 24
 
@@ -45,9 +45,7 @@ def verify_candidate(
 
     # type must be passed as a keyword: Principal's second positional
     # argument is default_realm
-    user_name = Principal(
-        username, type=constants.PrincipalNameType.NT_PRINCIPAL.value
-    )
+    user_name = Principal(username, type=constants.PrincipalNameType.NT_PRINCIPAL.value)
 
     try:
         if key_type == "ntlm":
