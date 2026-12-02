@@ -20,8 +20,8 @@ import logging
 import sys
 import traceback
 
-from golden_gmsa.gmsa_account import GmsaAccount
 from golden_gmsa.config import KDS_ROOT_KEY_DATA_SIZE_DEFAULT
+from golden_gmsa.gmsa_account import GmsaAccount
 from golden_gmsa.gmsa_password import GmsaPassword
 from golden_gmsa.ldap_utils import LdapConnection, LdapUtils
 from golden_gmsa.msds_managed_password_id import MsdsManagedPasswordId
@@ -103,15 +103,13 @@ def build_root_key(kdskey: str, cn_hint: str, verbose: bool = False) -> RootKey 
     """
     import base64
 
-    kdskey_clean = (
-        kdskey.strip().replace("\n", "").replace("\r", "").replace(" ", "")
-    )
+    kdskey_clean = kdskey.strip().replace("\n", "").replace("\r", "").replace(" ", "")
     if not kdskey_clean:
         print("ERROR: Provided KDS key is empty")
         return None
     try:
         root_key_bytes = base64.b64decode(kdskey_clean)
-    except base64.binascii.Error as e:
+    except binascii.Error as e:
         print(f"ERROR: Invalid Base64 format for KDS key: {e}")
         if verbose:
             traceback.print_exc()
@@ -192,8 +190,13 @@ def process_compute(args):
                 forest_name, pwd_id.root_key_identifier
             )
         else:
-            root_key = build_root_key(args.kdskey, pwd_id.root_key_identifier, args.verbose)
-            if root_key is not None and root_key.cn.lower() != pwd_id.root_key_identifier.lower():
+            root_key = build_root_key(
+                args.kdskey, pwd_id.root_key_identifier, args.verbose
+            )
+            if (
+                root_key is not None
+                and root_key.cn.lower() != pwd_id.root_key_identifier.lower()
+            ):
                 print(
                     "WARNING: KDS root key GUID "
                     f"({root_key.cn}) does not match the GUID embedded in the "
@@ -251,7 +254,9 @@ def process_compute(args):
         # offline mode where no LDAP lookup happened. Note that -u is normally
         # the LDAP auth identity, not the gMSA name, so it is only used as a
         # last resort.
-        aes_username = (gmsa_account.sam_account_name if gmsa_account else None) or args.username
+        aes_username = (
+            gmsa_account.sam_account_name if gmsa_account else None
+        ) or args.username
         aes_domain = domain_name or args.domain
         if aes_username and aes_domain:
             if not aes_username.endswith("$"):
@@ -347,17 +352,18 @@ def process_compute_pwdid_file(args):
     forest_name = args.forest or ""
 
     # AES key derivation needs the machine-account principal for the salt
-    if args.hash_type != "ntlm" or args.verify:
-        if not args.username or not args.domain:
-            print(
-                "ERROR: --username (-u) and --domain (-d) are required for "
-                + (
-                    "AES output (the Kerberos salt is built from them)"
-                    if args.hash_type != "ntlm"
-                    else "--verify (the Kerberos principal is built from them)"
-                )
+    if (args.hash_type != "ntlm" or args.verify) and (
+        not args.username or not args.domain
+    ):
+        print(
+            "ERROR: --username (-u) and --domain (-d) are required for "
+            + (
+                "AES output (the Kerberos salt is built from them)"
+                if args.hash_type != "ntlm"
+                else "--verify (the Kerberos principal is built from them)"
             )
-            return
+        )
+        return
     if (args.hash_type != "ntlm" or args.verify) and not args.username.endswith("$"):
         print(
             f"ERROR: username {args.username} does not end with '$' "
@@ -375,7 +381,9 @@ def process_compute_pwdid_file(args):
     )
 
     salt = (
-        build_machine_salt(args.username, domain_name) if args.hash_type != "ntlm" else None
+        build_machine_salt(args.username, domain_name)
+        if args.hash_type != "ntlm"
+        else None
     )
 
     # (candidate, key) pairs: the candidate is kept so the winner of the
@@ -428,9 +436,7 @@ def process_compute_pwdid_file(args):
         print(f"Principal:\t\t{domain_name}\\{args.username}")
         print(f"Salt:\t\t\t{salt}")
     print(f"Hash type:\t\t{args.hash_type}")
-    print(
-        f"Candidates computed:\t{len(pairs)} of {len(candidates)} (failed: {failed})"
-    )
+    print(f"Candidates computed:\t{len(pairs)} of {len(candidates)} (failed: {failed})")
     print(f"Unique keys:\t\t{len(set(key for _, key in pairs))}")
     print(f"Keys written to:\t{output_file}")
     if args.hash_type == "ntlm":
@@ -500,9 +506,7 @@ def verify_candidates(args, pairs, root_key, domain_name, forest_name, salt):
     print()
 
     if found_index is None:
-        print(
-            f"[-] None of the {len(pairs)} candidate keys was accepted by the KDC"
-        )
+        print(f"[-] None of the {len(pairs)} candidate keys was accepted by the KDC")
         print(
             "    Check that the username, domain, root key GUID and the "
             "wordlist domain/forest match the target gMSA"
@@ -608,7 +612,6 @@ def process_wordlist(args):
             traceback.print_exc()
 
 
-
 def add_common_args(subparser):
     """Add shared authentication and global flags to a subparser.
 
@@ -622,7 +625,7 @@ def add_common_args(subparser):
     auth_group = subparser.add_argument_group("Authentication")
     auth_group.add_argument(
         "-u",
-        "--username",
+        "--user",
         type=str,
         help="Username (format: user@domain.com or DOMAIN\\user)",
     )
@@ -738,9 +741,7 @@ pygoldengmsa convert -b DNcfjC58...<base64 password blob>... \\
 
     # compute command
     compute_parser = subparsers.add_parser("compute", help="Compute gMSA passwords")
-    compute_parser.add_argument(
-        "sid", type=str, help="SID of the gMSA account"
-    )
+    compute_parser.add_argument("sid", type=str, help="SID of the gMSA account")
     compute_parser.add_argument(
         "-k",
         "--kdskey",
