@@ -16,6 +16,8 @@ from .gmsa_account import GmsaAccount
 from .root_key import RootKey
 from .gmsa_password import GmsaPassword
 from .msds_managed_password_id import MsdsManagedPasswordId
+from .wordlist import generate_msds_managed_password_id, write_wordlist
+from .convert import convert_password_blob, password_blob_to_ntlm_hash
 from .ldap_utils import LdapUtils, LdapConnection
 from .kds_utils import KdsUtils
 from . import config
@@ -25,6 +27,10 @@ __all__ = [
     'RootKey', 
     'GmsaPassword',
     'MsdsManagedPasswordId',
+    'generate_msds_managed_password_id',
+    'write_wordlist',
+    'convert_password_blob',
+    'password_blob_to_ntlm_hash',
     'LdapUtils',
     'LdapConnection',
     'KdsUtils',

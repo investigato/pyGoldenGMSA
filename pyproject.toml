@@ -1,0 +1,25 @@
+[project]
+name = "pygoldengmsa"
+version = "0.1.0"
+description = "Exploit Group Managed Service Accounts (gMSA) in Active Directory — Python port of GoldenGMSA"
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = [
+    "cryptography>=3.4.8",
+    "impacket",
+    "pycryptodome>=4.0.0",
+    "python-ldap>=3.4.0",
+]
+
+[project.scripts]
+pygoldengmsa = "golden_gmsa.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["golden_gmsa"]
+
+[tool.uv.sources]
+impacket = { git = "https://github.com/fortra/impacket.git" }

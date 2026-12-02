@@ -9,6 +9,12 @@ KEY_CYCLE_DURATION = 360000000000
 # Default size of KDS root key data (in bytes)
 KDS_ROOT_KEY_DATA_SIZE_DEFAULT = 64
 
+# Standard KDS root key attributes (used when building a RootKey from the raw
+# msKds-RootKeyData attribute value alone)
+DEFAULT_KDS_KDF_ALGORITHM_ID = "SP800_108_CTR_HMAC"
+DEFAULT_KDS_KDF_PARAM = '{"Hash":"SHA512"}'.encode("utf-16le")
+DEFAULT_KDS_SECRET_AGREEMENT_ALGORITHM_ID = "DH"
+
 # Default GMSA security descriptor
 DEFAULT_GMSA_SECURITY_DESCRIPTOR = bytes([
     0x01, 0x00, 0x04, 0x80, 0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
