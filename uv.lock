@@ -492,16 +492,16 @@ source = { editable = "." }
 dependencies = [
     { name = "cryptography" },
     { name = "impacket" },
+    { name = "ldap3" },
     { name = "pycryptodome" },
-    { name = "python-ldap" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "cryptography", specifier = ">=3.4.8" },
     { name = "impacket", git = "https://github.com/fortra/impacket.git" },
+    { name = "ldap3", specifier = ">=2.9.1" },
     { name = "pycryptodome", specifier = ">=4.0.0" },
-    { name = "python-ldap", specifier = ">=3.4.0" },
 ]
 
 [[package]]
@@ -524,16 +524,6 @@ sdist = { url = "https://files.pythonhosted.org/packages/b6/6d/f94028646d7bbe6d9
 wheels = [
     { url = "https://files.pythonhosted.org/packages/f7/5e/35c856e186b74678c24927847ad9895a51f1bc02a0c6126477a6c6040064/pyreadline3-3.5.6-py3-none-any.whl", hash = "sha256:8449b734232e42a5dcd74048e39b60db2839a4c38cf3ae2bf7707d58b5389c0d", size = 85243, upload-time = "2026-05-14T17:55:03.262Z" },
 ]
-
-[[package]]
-name = "python-ldap"
-version = "3.4.8"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "pyasn1" },
-    { name = "pyasn1-modules" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/1c/45/489fcf46984f916ef165cdc6a2a1f1ca01ab6f486d47169256ebe44bdd62/python_ldap-3.4.8.tar.gz", hash = "sha256:18dc7460470c6ff64ed5c04ee21c56dbfee7ab433a53213ba91e407eea44c34c", size = 387710, upload-time = "2026-09-16T12:41:20.15Z" }
 
 [[package]]
 name = "six"

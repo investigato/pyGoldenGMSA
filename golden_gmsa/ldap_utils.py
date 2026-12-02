@@ -1,15 +1,48 @@
 """
 Utilities for LDAP operations with Active Directory.
+
+Uses ldap3 (pure Python) instead of python-ldap (C extension) so the
+package installs without system OpenLDAP dev headers.
 """
 
 import logging
+import os
 import socket
+import ssl
 from typing import Any
 
-import ldap
-import ldap.filter
+from ldap3 import (
+    ALL,
+    BASE,
+    KERBEROS,
+    NTLM,
+    SASL,
+    SIMPLE,
+    SUBTREE,
+    Connection,
+    Server,
+    Tls,
+)
+from ldap3.core.exceptions import LDAPBindError, LDAPSocketOpenError
+from ldap3.utils.conv import escape_filter_chars
 
 logger = logging.getLogger(__name__)
+
+_EMPTY_LM_HASH = "aad3b435b51404eeaad3b435b51404ee"
+
+
+def _entry_to_dict(entry) -> dict[str, list[bytes]]:
+    """Convert an ldap3 Entry to the legacy dict[str, list[bytes]] format.
+
+    Uses raw_values so binary attributes (objectSid, msKds-RootKeyData, ...)
+    come through as bytes, matching what gmsa_account / root_key /
+    msds_managed_password_id expect.
+    """
+    result: dict[str, list[bytes]] = {}
+    for attr_name in entry.entry_attributes:
+        attr = entry[attr_name]
+        result[attr_name] = list(attr.raw_values) if attr.raw_values else []
+    return result
 
 
 class LdapConnection:
@@ -57,141 +90,98 @@ class LdapConnection:
         self.aes_key = aes_key
         self.ccache = ccache
         self.use_kerberos = use_kerberos
-        self.conn = None
-        self._root_dse_cache = None
-        self._use_advanced_auth = nt_hash or ccache or aes_key or use_kerberos
-        self._is_ldap3 = False
+        self.conn: Connection | None = None
+        self._root_dse_cache: dict[str, list[bytes]] | None = None
 
     def connect(self):
-        """Establish LDAP connection."""
-        # If using PTH/PTT, use ldap3 or impacket
-        if self._use_advanced_auth:
-            self._connect_advanced()
-        else:
-            self._connect_simple()
+        """Establish LDAP connection via ldap3."""
+        target = self.dc_ip if self.dc_ip else self.domain
+        port = 636 if self.use_ssl else 389
 
-    def _connect_simple(self):
-        """Simple LDAP connection with python-ldap."""
+        tls = None
+        if self.use_ssl:
+            tls = Tls(validate=ssl.CERT_NONE)
+
+        server = Server(
+            target,
+            port=port,
+            use_ssl=self.use_ssl,
+            tls=tls,
+            get_info=ALL,
+            connect_timeout=10,
+        )
+
+        logger.info(f"Connecting to {'ldaps' if self.use_ssl else 'ldap'}://{target}:{port}...")
+
         try:
-            target = self.dc_ip if self.dc_ip else self.domain
-            protocol = "ldaps" if self.use_ssl else "ldap"
-            port = 636 if self.use_ssl else 389
-            server_uri = f"{protocol}://{target}:{port}"
-
-            logger.info(f"Connecting to {server_uri}...")
-
-            self.conn = ldap.initialize(server_uri)
-            self.conn.set_option(ldap.OPT_PROTOCOL_VERSION, 3)
-            self.conn.set_option(ldap.OPT_REFERRALS, 0)
-            self.conn.set_option(ldap.OPT_NETWORK_TIMEOUT, 10)
-
-            if self.use_ssl:
-                self.conn.set_option(ldap.OPT_X_TLS_REQUIRE_CERT, ldap.OPT_X_TLS_NEVER)
-
-            if self.username and self.password:
-                bind_dn = self._format_bind_dn(self.username)
-                logger.info(f"Authenticating with {bind_dn}...")
-                self.conn.simple_bind_s(bind_dn, self.password)
-                logger.info("Authentication successful")
-            else:
-                logger.info("Anonymous connection...")
-                self.conn.simple_bind_s("", "")
-
-        except ldap.INVALID_CREDENTIALS:
+            self.conn = self._build_connection(server)
+        except LDAPBindError:
             logger.error("Invalid credentials")
             raise Exception("Authentication failed: invalid credentials")
-        except ldap.SERVER_DOWN:
+        except LDAPSocketOpenError:
             logger.error(f"Unable to reach server {target}")
             raise Exception(f"LDAP server unreachable: {target}")
         except Exception as ex:
             logger.error(f"LDAP connection error: {ex}")
             raise
 
-    def _connect_advanced(self):
-        """Advanced LDAP connection with PTH/PTT via impacket."""
-        try:
-            from impacket.ldap import ldap as impacket_ldap
-            from impacket.ldap import ldapasn1
+    def _build_connection(self, server: Server) -> Connection:
+        """Build and bind an ldap3 Connection based on the configured auth method."""
+        # Pass-the-Hash (NTLM)
+        if self.nt_hash:
+            lm = self.lm_hash or _EMPTY_LM_HASH
+            user = self._format_ntlm_user()
+            logger.info(f"Authenticating via NTLM (PTH) as {user}...")
+            return Connection(
+                server,
+                user=user,
+                password=f"{lm}:{self.nt_hash}",
+                authentication=NTLM,
+                auto_bind=True,
+                auto_referrals=False,
+            )
 
-            target = self.dc_ip if self.dc_ip else self.domain
-
-            # Setup Kerberos ccache if needed
+        # Kerberos (ccache / AES key / forced)
+        if self.use_kerberos or self.aes_key or self.ccache:
             if self.ccache:
-                import os
-
                 if os.path.exists(self.ccache):
                     os.environ["KRB5CCNAME"] = self.ccache
                     logger.info(f"Using Kerberos ccache: {self.ccache}")
-
-            # Determine base DN
-            base_dn = ",".join([f"DC={part}" for part in self.domain.split(".")])
-
-            # Create connection
-            logger.info(f"Connecting to {target} via impacket LDAP...")
-
-            self.conn = impacket_ldap.LDAPConnection(
-                f"ldap://{target}", base_dn, self.dc_ip
+                else:
+                    logger.warning(f"Kerberos ccache not found: {self.ccache}")
+            logger.info(f"Authenticating with Kerberos as {self.username}...")
+            return Connection(
+                server,
+                authentication=SASL,
+                sasl_mechanism=KERBEROS,
+                auto_bind=True,
+                auto_referrals=False,
             )
 
-            # Authenticate based on method
-            if self.nt_hash:
-                # Pass-the-Hash
-                logger.info(
-                    f"Authenticating via NTLM with NT hash for user {self.username}..."
-                )
-                lm_hash = self.lm_hash or "aad3b435b51404eeaad3b435b51404ee"
-                self.conn.login(
-                    user=self.username,
-                    password="",
-                    domain=self.domain,
-                    lmhash=lm_hash,
-                    nthash=self.nt_hash,
-                )
-                logger.info("Authentication successful (Pass-the-Hash)")
-
-            elif self.use_kerberos or self.aes_key or self.ccache:
-                # Kerberos authentication
-                logger.info(f"Authenticating with Kerberos for user {self.username}...")
-                self.conn.kerberosLogin(
-                    user=self.username,
-                    password="",
-                    domain=self.domain,
-                    lmhash="",
-                    nthash="",
-                    aesKey=self.aes_key or "",
-                    kdcHost=self.dc_ip or self.domain,
-                )
-                logger.info("Authentication successful (Kerberos)")
-            else:
-                # Fallback to password
-                logger.info(f"Authenticating with password for user {self.username}...")
-                self.conn.login(
-                    user=self.username, password=self.password, domain=self.domain
-                )
-                logger.info("Authentication successful (Password)")
-
-            # Mark as impacket connection
-            self._is_ldap3 = True  # Using same flag for compatibility
-
-        except ImportError:
-            logger.error(
-                "Impacket required for PTH/PTT. Install with: pip install impacket"
+        # Simple password bind
+        if self.username and self.password:
+            bind_dn = self._format_bind_dn(self.username)
+            logger.info(f"Authenticating with {bind_dn}...")
+            return Connection(
+                server,
+                user=bind_dn,
+                password=self.password,
+                authentication=SIMPLE,
+                auto_bind=True,
+                auto_referrals=False,
             )
-            raise
-        except Exception as ex:
-            logger.error(f"Advanced LDAP connection error: {ex}")
-            raise
+
+        # Anonymous
+        logger.info("Anonymous connection...")
+        return Connection(
+            server,
+            authentication=SIMPLE,
+            auto_bind=True,
+            auto_referrals=False,
+        )
 
     def _format_bind_dn(self, username: str) -> str:
-        """
-        Format the bind DN according to the provided format.
-
-        Args:
-            username: Username
-
-        Returns:
-            Formatted DN
-        """
+        """Format username as UPN for SIMPLE bind."""
         if "@" in username:
             return username
         elif "\\" in username:
@@ -199,21 +189,19 @@ class LdapConnection:
         else:
             return username + "@" + self.domain
 
+    def _format_ntlm_user(self) -> str:
+        """Format username as DOMAIN\\user for NTLM bind."""
+        if "\\" in self.username:
+            return self.username
+        return f"{self.domain}\\{self.username}"
+
     def disconnect(self):
         """Close LDAP connection."""
         if self.conn:
             try:
-                if self._is_ldap3:
-                    # For impacket LDAP
-                    if hasattr(self.conn, "close"):
-                        self.conn.close()
-                    elif hasattr(self.conn, "unbind"):
-                        self.conn.unbind()
-                else:
-                    # For python-ldap
-                    self.conn.unbind_s()
+                self.conn.unbind()
                 logger.info("LDAP connection closed")
-            except:
+            except Exception:
                 pass
 
     def __enter__(self):
@@ -318,65 +306,36 @@ class LdapUtils:
                 if conn_obj._root_dse_cache:
                     return conn_obj._root_dse_cache
 
-                # Check if using impacket (marked as _is_ldap3 for compatibility)
-                if hasattr(conn_obj, "_is_ldap3") and conn_obj._is_ldap3:
-                    # Use impacket LDAP to get RootDSE
-                    from impacket.ldap import ldapasn1 as ldapasn1_impacket
-
-                    search_results = conn_obj.conn.search(
-                        searchFilter="(objectClass=*)",
-                        attributes=["*"],
-                        searchBase="",
-                        scope=0,  # BASE scope
-                    )
-
-                    root_dse = {}
-                    if search_results:
-                        for item in search_results:
-                            if not isinstance(
-                                item, ldapasn1_impacket.SearchResultEntry
-                            ):
-                                continue
-                            for attribute in item["attributes"]:
-                                attr_name = str(attribute["type"])
-                                attr_values = []
-                                for val in attribute["vals"]:
-                                    attr_values.append(val.asOctets())
-                                root_dse[attr_name] = attr_values
-                            break  # Only need first entry
-
-                    if root_dse:
-                        conn_obj._root_dse_cache = root_dse
-                        return root_dse
-                    else:
-                        raise Exception("Unable to retrieve RootDSE information")
-                else:
-                    result = conn_obj.conn.search_s(
-                        "", ldap.SCOPE_BASE, "(objectClass=*)"
-                    )
-                    if result and len(result) > 0:
-                        conn_obj._root_dse_cache = result[0][1]
-                        return conn_obj._root_dse_cache
-                    else:
-                        raise Exception("Unable to retrieve RootDSE information")
+                conn = conn_obj.conn
+                conn.search(
+                    "",
+                    search_filter="(objectClass=*)",
+                    search_scope=BASE,
+                    attributes=["*"],
+                )
+                if conn.entries:
+                    conn_obj._root_dse_cache = _entry_to_dict(conn.entries[0])
+                    return conn_obj._root_dse_cache
+                raise Exception("Unable to retrieve RootDSE information")
             else:
                 if not domain_fqdn:
                     raise ValueError("domain_fqdn required if no active connection")
 
-                domain_escaped = ldap.filter.escape_filter_chars(domain_fqdn)
-                server_uri = f"ldap://{domain_escaped}"
-
-                conn = ldap.initialize(server_uri)
-                conn.set_option(ldap.OPT_PROTOCOL_VERSION, 3)
-                conn.set_option(ldap.OPT_REFERRALS, 0)
-
-                result = conn.search_s("", ldap.SCOPE_BASE, "(objectClass=*)")
+                target = escape_filter_chars(domain_fqdn)
+                server = Server(target, get_info=ALL, connect_timeout=10)
+                conn = Connection(server, auto_bind=True, auto_referrals=False)
+                conn.search(
+                    "",
+                    search_filter="(objectClass=*)",
+                    search_scope=BASE,
+                    attributes=["*"],
+                )
+                result = _entry_to_dict(conn.entries[0]) if conn.entries else {}
                 conn.unbind()
 
-                if result and len(result) > 0:
-                    return result[0][1]
-                else:
-                    raise Exception("Unable to retrieve RootDSE information")
+                if result:
+                    return result
+                raise Exception("Unable to retrieve RootDSE information")
 
         except Exception as ex:
             logger.error(f"Error retrieving RootDSE: {ex}")
@@ -429,7 +388,6 @@ class LdapUtils:
         """
         root_dse = LdapUtils.get_root_dse(domain_name)
 
-        # Try different case variations
         for key in [
             "defaultNamingContext",
             "DefaultNamingContext",
@@ -460,7 +418,6 @@ class LdapUtils:
         """
         root_dse = LdapUtils.get_root_dse(domain_name)
 
-        # Try different case variations
         for key in [
             "configurationNamingContext",
             "ConfigurationNamingContext",
@@ -480,63 +437,11 @@ class LdapUtils:
         return f"CN=Configuration,{dc_parts}"
 
     @staticmethod
-    def _perform_ldap3_search(
-        conn, search_base: str, ldap_filter: str, attributes: list[str]
-    ) -> list[dict[str, Any]]:
-        """
-        Perform LDAP search using impacket library.
-
-        Args:
-            conn: impacket LDAP Connection object
-            search_base: Search base DN
-            ldap_filter: LDAP filter
-            attributes: List of attributes to retrieve
-
-        Returns:
-            List of search results in python-ldap compatible format
-        """
-        try:
-            from impacket.ldap import ldapasn1 as ldapasn1_impacket
-
-            # Perform search with impacket
-            search_results = conn.search(
-                searchFilter=ldap_filter, attributes=attributes, searchBase=search_base
-            )
-
-            # Convert impacket ASN1 results to python-ldap compatible format
-            results = []
-
-            if search_results:
-                for item in search_results:
-                    if not isinstance(item, ldapasn1_impacket.SearchResultEntry):
-                        continue
-                    attrs = {}
-                    for attribute in item["attributes"]:
-                        attr_name = str(attribute["type"])
-                        attr_values = []
-                        for val in attribute["vals"]:
-                            attr_values.append(val.asOctets())
-                        attrs[attr_name] = attr_values
-
-                    if attrs:
-                        results.append(attrs)
-
-            if not results:
-                logger.warning(f"No results found with LDAP filter: {ldap_filter}")
-                return []
-
-            return results
-
-        except Exception as ex:
-            logger.error(f"Error during impacket LDAP search in {search_base}: {ex}")
-            raise
-
-    @staticmethod
     def _perform_ldap_search(
         domain_fqdn: str, search_base: str, ldap_filter: str, attributes: list[str]
     ) -> list[dict[str, Any]]:
         """
-        Perform an LDAP search.
+        Perform a paged LDAP search via ldap3.
 
         Args:
             domain_fqdn: Domain FQDN
@@ -545,7 +450,7 @@ class LdapUtils:
             attributes: List of attributes to retrieve
 
         Returns:
-            List of search results
+            List of search results in dict[str, list[bytes]] format
 
         Raises:
             Exception: If the search fails
@@ -553,68 +458,26 @@ class LdapUtils:
         try:
             conn_obj = LdapUtils._current_connection
 
-            # Check if using ldap3 for PTH/PTT
-            if conn_obj and hasattr(conn_obj, "_is_ldap3") and conn_obj._is_ldap3:
-                return LdapUtils._perform_ldap3_search(
-                    conn_obj.conn, search_base, ldap_filter, attributes
-                )
-
             if conn_obj and conn_obj.conn:
                 conn = conn_obj.conn
                 should_close = False
             else:
-                domain_escaped = ldap.filter.escape_filter_chars(domain_fqdn)
-                server_uri = f"ldap://{domain_escaped}"
-
-                conn = ldap.initialize(server_uri)
-                conn.set_option(ldap.OPT_PROTOCOL_VERSION, 3)
-                conn.set_option(ldap.OPT_REFERRALS, 0)
-                conn.simple_bind_s("", "")
+                target = escape_filter_chars(domain_fqdn)
+                server = Server(target, get_info=ALL, connect_timeout=10)
+                conn = Connection(server, auto_bind=True, auto_referrals=False)
                 should_close = True
 
-            results = []
             page_size = 100
-
-            page_control = ldap.controls.SimplePagedResultsControl(
-                True, size=page_size, cookie=""
+            entries = conn.extend.standard.paged_search(
+                search_base,
+                ldap_filter,
+                search_scope=SUBTREE,
+                attributes=attributes,
+                paged_size=page_size,
+                generator=False,
             )
 
-            while True:
-                try:
-                    msgid = conn.search_ext(
-                        search_base,
-                        ldap.SCOPE_SUBTREE,
-                        ldap_filter,
-                        attributes,
-                        serverctrls=[page_control],
-                    )
-
-                    result_type, result_data, result_msgid, result_controls = (
-                        conn.result3(msgid)
-                    )
-
-                    for dn, attrs in result_data:
-                        if dn:
-                            results.append(attrs)
-
-                    page_control = None
-                    for control in result_controls:
-                        if (
-                            control.controlType
-                            == ldap.controls.SimplePagedResultsControl.controlType
-                        ):
-                            page_control = control
-                            break
-
-                    if not page_control or not page_control.cookie:
-                        break
-
-                except ldap.SIZELIMIT_EXCEEDED:
-                    logger.warning("LDAP size limit exceeded")
-                    break
-                except Exception as ex:
-                    logger.error(f"Error during LDAP search: {ex}")
-                    break
+            results = [_entry_to_dict(e) for e in entries if e.entry_attributes]
 
             if should_close:
                 conn.unbind()

@@ -32,10 +32,10 @@ uv run pygoldengmsa --help
 
 The project pins Python 3.14 in `.python-version`; `uv` downloads a matching interpreter automatically, so no system Python upgrade is needed.
 
-`python-ldap` needs the OpenLDAP dev headers to build. On Debian/Ubuntu/Kali:
+All LDAP operations use the pure-Python [`ldap3`](https://ldap3.readthedocs.io/) package — no compiled C extensions or system dev headers required. Kerberos authentication (ccache / `--use-kerberos`) additionally needs the system GSSAPI library; on Debian/Ubuntu/Kali:
 
 ```bash
-sudo apt install libldap2-dev libsasl2-dev gcc
+sudo apt install libkrb5-dev
 ```
 
 ## Usage
