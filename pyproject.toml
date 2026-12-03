@@ -1,6 +1,6 @@
 [project]
 name = "pygoldengmsa"
-version = "0.1.0"
+version = "0.2.0"
 description = "Exploit Group Managed Service Accounts (gMSA) in Active Directory — Python port of GoldenGMSA"
 readme = "README.md"
 requires-python = ">=3.14"
